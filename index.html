@@ -1,0 +1,855 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>🎮 Game Pac-Man Belajar Dengan Kanon</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            background-color: #111;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            font-family: 'Segoe UI', Arial, sans-serif;
+            color: white;
+        }
+        h1 {
+            color: yellow;
+            font-size: 28px;
+            margin-bottom: 10px;
+            text-shadow: 2px 2px 4px rgba(255, 255, 0, 0.3);
+        }
+        canvas {
+            border: 3px solid #333;
+            border-radius: 8px;
+            background-color: black;
+            display: block;
+        }
+        .info {
+            margin-top: 12px;
+            color: #888;
+            font-size: 14px;
+            text-align: center;
+        }
+        .info kbd {
+            background: #333;
+            padding: 2px 8px;
+            border-radius: 4px;
+            font-size: 13px;
+            border: 1px solid #555;
+        }
+    </style>
+</head>
+<body>
+    <h1>🎮 PAC-MAN Belajar Dengan Kanon</h1>
+    <canvas id="gameCanvas"></canvas>
+    <div class="info">
+        Gunakan <kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd> untuk bergerak &nbsp;|&nbsp; <kbd>Enter</kbd> untuk mulai/restart
+    </div>
+
+    <script>
+    // ==========================================================
+    //  KONFIGURASI
+    // ==========================================================
+    const UKURAN_KOTAK = 40;
+    const KECEPATAN_PACMAN = 1;       // gerak tiap frame (continuous)
+    const HANTU_DELAY = [28, 32, 36, 40]; // frame delay per hantu (makin kecil = makin cepat)
+    const BACKEND_URL = "http://localhost:5000";
+
+    // ==========================================================
+    //  PETA LABIRIN
+    //  1 = tembok, 0 = jalan, 2 = makanan, 3 = power pellet
+    // ==========================================================
+    const PETA_ASLI = [
+        [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+        [1,3,2,2,2,2,2,1,2,2,2,2,2,3,1],
+        [1,2,1,1,2,1,2,1,2,1,2,1,1,2,1],
+        [1,2,2,2,2,2,2,2,2,2,2,2,2,2,1],
+        [1,2,1,1,2,1,1,1,1,1,2,1,1,2,1],
+        [1,2,2,2,2,0,0,1,0,0,2,2,2,2,1],
+        [1,1,1,1,2,1,0,0,0,1,2,1,1,1,1],
+        [1,0,0,0,2,1,0,0,0,1,2,0,0,0,1],
+        [1,1,1,1,2,1,0,0,0,1,2,1,1,1,1],
+        [1,2,2,2,2,0,0,1,0,0,2,2,2,2,1],
+        [1,2,1,1,2,1,1,1,1,1,2,1,1,2,1],
+        [1,2,2,2,2,2,2,2,2,2,2,2,2,2,1],
+        [1,2,1,1,2,1,2,1,2,1,2,1,1,2,1],
+        [1,3,2,2,2,2,2,1,2,2,2,2,2,3,1],
+        [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+    ];
+
+    // ==========================================================
+    //  INISIALISASI CANVAS
+    // ==========================================================
+    const canvas = document.getElementById("gameCanvas");
+    canvas.width = PETA_ASLI[0].length * UKURAN_KOTAK;
+    canvas.height = PETA_ASLI.length * UKURAN_KOTAK + 50; // +50 untuk HUD
+    const ctx = canvas.getContext("2d");
+
+    const HUD_OFFSET = 50; // HUD di atas, game di bawah
+
+    // ==========================================================
+    //  GAME STATE
+    // ==========================================================
+    let gameState = "start";  // "start" | "playing" | "gameover" | "win"
+    let peta = [];
+    let skor = 0;
+    let nyawa = 3;
+    let level = 1;
+    let totalMakanan = 0;
+    let powerMode = false;
+    let powerTimer = 0;
+    const POWER_DURATION = 300; // frame (~5 detik)
+
+    // Pac-Man
+    let pacman = { kolom: 1, baris: 1, arah: "right", nextArah: "right" };
+    let moveTimer = 0;
+    const PACMAN_MOVE_DELAY = 24;
+
+    // Animasi mulut
+    let mulutBuka = 0.2;
+    let mulutArahAnim = 0.015;
+
+    // Hantu
+    let hantus = [];
+
+    // Highscore
+    let highscoreData = [];
+
+    // Audio context
+    let audioCtx = null;
+    function getAudioCtx() {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        return audioCtx;
+    }
+
+    // ==========================================================
+    //  SOUND EFFECTS
+    // ==========================================================
+    function suaraMakan() {
+        try {
+            const ac = getAudioCtx();
+            const osc = ac.createOscillator();
+            const gain = ac.createGain();
+            osc.connect(gain);
+            gain.connect(ac.destination);
+            osc.frequency.value = 600;
+            osc.type = "sine";
+            gain.gain.value = 0.15;
+            osc.start();
+            osc.frequency.linearRampToValueAtTime(900, ac.currentTime + 0.08);
+            gain.gain.linearRampToValueAtTime(0, ac.currentTime + 0.1);
+            setTimeout(() => osc.stop(), 120);
+        } catch(e) {}
+    }
+
+    function suaraPower() {
+        try {
+            const ac = getAudioCtx();
+            const osc = ac.createOscillator();
+            const gain = ac.createGain();
+            osc.connect(gain);
+            gain.connect(ac.destination);
+            osc.frequency.value = 200;
+            osc.type = "sawtooth";
+            gain.gain.value = 0.15;
+            osc.start();
+            osc.frequency.linearRampToValueAtTime(800, ac.currentTime + 0.3);
+            gain.gain.linearRampToValueAtTime(0, ac.currentTime + 0.4);
+            setTimeout(() => osc.stop(), 450);
+        } catch(e) {}
+    }
+
+    function suaraGameOver() {
+        try {
+            const ac = getAudioCtx();
+            const osc = ac.createOscillator();
+            const gain = ac.createGain();
+            osc.connect(gain);
+            gain.connect(ac.destination);
+            osc.frequency.value = 400;
+            osc.type = "square";
+            gain.gain.value = 0.15;
+            osc.start();
+            osc.frequency.linearRampToValueAtTime(80, ac.currentTime + 0.6);
+            gain.gain.linearRampToValueAtTime(0, ac.currentTime + 0.7);
+            setTimeout(() => osc.stop(), 750);
+        } catch(e) {}
+    }
+
+    function suaraMakanHantu() {
+        try {
+            const ac = getAudioCtx();
+            const osc = ac.createOscillator();
+            const gain = ac.createGain();
+            osc.connect(gain);
+            gain.connect(ac.destination);
+            osc.frequency.value = 300;
+            osc.type = "triangle";
+            gain.gain.value = 0.2;
+            osc.start();
+            osc.frequency.linearRampToValueAtTime(1200, ac.currentTime + 0.15);
+            gain.gain.linearRampToValueAtTime(0, ac.currentTime + 0.25);
+            setTimeout(() => osc.stop(), 300);
+        } catch(e) {}
+    }
+
+    function suaraWin() {
+        try {
+            const ac = getAudioCtx();
+            [0, 0.15, 0.3, 0.45].forEach((delay, i) => {
+                const osc = ac.createOscillator();
+                const gain = ac.createGain();
+                osc.connect(gain);
+                gain.connect(ac.destination);
+                osc.frequency.value = [523, 659, 784, 1047][i];
+                osc.type = "sine";
+                gain.gain.value = 0;
+                osc.start(ac.currentTime + delay);
+                gain.gain.linearRampToValueAtTime(0.15, ac.currentTime + delay + 0.02);
+                gain.gain.linearRampToValueAtTime(0, ac.currentTime + delay + 0.15);
+                osc.stop(ac.currentTime + delay + 0.2);
+            });
+        } catch(e) {}
+    }
+
+    // ==========================================================
+    //  RESET / INIT
+    // ==========================================================
+    function resetPeta() {
+        peta = PETA_ASLI.map(row => [...row]);
+        totalMakanan = 0;
+        for (let b = 0; b < peta.length; b++) {
+            for (let k = 0; k < peta[b].length; k++) {
+                if (peta[b][k] === 2 || peta[b][k] === 3) totalMakanan++;
+            }
+        }
+    }
+
+    function resetGame() {
+        resetPeta();
+        skor = 0;
+        nyawa = 3;
+        level = 1;
+        powerMode = false;
+        powerTimer = 0;
+        resetPosisi();
+    }
+
+    function resetPosisi() {
+        pacman = { kolom: 1, baris: 1, arah: "right", nextArah: "right" };
+        moveTimer = 0;
+        hantus = [
+            { kolom: 6, baris: 7, warna: "#FF0000", timer: 0, mode: "chase", scatter: false },
+            { kolom: 7, baris: 7, warna: "#00FFFF", timer: 0, mode: "chase", scatter: false },
+            { kolom: 8, baris: 7, warna: "#FFB8FF", timer: 0, mode: "chase", scatter: false },
+            { kolom: 7, baris: 6, warna: "#FFB852", timer: 0, mode: "chase", scatter: false },
+        ];
+    }
+
+    // ==========================================================
+    //  BACKEND API
+    // ==========================================================
+    async function kirimSkor(nama, skorAkhir) {
+        try {
+            await fetch(BACKEND_URL + "/skor", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ nama, skor: skorAkhir })
+            });
+        } catch(e) {
+            console.log("Server tidak tersedia — skor tidak disimpan");
+        }
+    }
+
+    async function ambilHighscore() {
+        try {
+            const res = await fetch(BACKEND_URL + "/skor");
+            const data = await res.json();
+            highscoreData = data.slice(0, 5);
+        } catch(e) {
+            highscoreData = [];
+        }
+    }
+
+    // ==========================================================
+    //  INPUT HANDLER
+    // ==========================================================
+    document.addEventListener("keydown", function(event) {
+        // Prevent scrolling
+        if (["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Enter"," "].includes(event.key)) {
+            event.preventDefault();
+        }
+
+        if (event.key === "Enter") {
+            if (gameState === "start") {
+                resetGame();
+                gameState = "playing";
+            } else if (gameState === "gameover" || gameState === "win") {
+                resetGame();
+                gameState = "playing";
+            }
+            return;
+        }
+
+        if (gameState !== "playing") return;
+
+        if (event.key === "ArrowRight") pacman.nextArah = "right";
+        if (event.key === "ArrowLeft")  pacman.nextArah = "left";
+        if (event.key === "ArrowUp")    pacman.nextArah = "up";
+        if (event.key === "ArrowDown")  pacman.nextArah = "down";
+    });
+
+    // ==========================================================
+    //  MOVEMENT HELPERS
+    // ==========================================================
+    function getNextPos(baris, kolom, arah) {
+        let nb = baris, nk = kolom;
+        if (arah === "up")    nb--;
+        if (arah === "down")  nb++;
+        if (arah === "left")  nk--;
+        if (arah === "right") nk++;
+        return { baris: nb, kolom: nk };
+    }
+
+    function bisaGerak(baris, kolom) {
+        if (baris < 0 || baris >= peta.length || kolom < 0 || kolom >= peta[0].length) return false;
+        return peta[baris][kolom] !== 1;
+    }
+
+    // ==========================================================
+    //  PAC-MAN LOGIC
+    // ==========================================================
+    function updatePacman() {
+        moveTimer++;
+        if (moveTimer < PACMAN_MOVE_DELAY) return;
+        moveTimer = 0;
+
+        // Coba arah baru dulu
+        let next = getNextPos(pacman.baris, pacman.kolom, pacman.nextArah);
+        if (bisaGerak(next.baris, next.kolom)) {
+            pacman.arah = pacman.nextArah;
+        }
+
+        // Gerak ke arah aktif
+        let pos = getNextPos(pacman.baris, pacman.kolom, pacman.arah);
+        if (bisaGerak(pos.baris, pos.kolom)) {
+            pacman.baris = pos.baris;
+            pacman.kolom = pos.kolom;
+        }
+
+        // Makan dot
+        let tile = peta[pacman.baris][pacman.kolom];
+        if (tile === 2) {
+            peta[pacman.baris][pacman.kolom] = 0;
+            skor += 10;
+            totalMakanan--;
+            suaraMakan();
+        } else if (tile === 3) {
+            peta[pacman.baris][pacman.kolom] = 0;
+            skor += 50;
+            totalMakanan--;
+            powerMode = true;
+            powerTimer = POWER_DURATION;
+            suaraPower();
+        }
+
+        // Cek menang
+        if (totalMakanan <= 0) {
+            gameState = "win";
+            suaraWin();
+            const nama = prompt("🎉 KAMU MENANG!\nSkor: " + skor + "\nMasukkan namamu:");
+            if (nama) kirimSkor(nama, skor);
+            ambilHighscore();
+        }
+    }
+
+    // ==========================================================
+    //  HANTU AI
+    // ==========================================================
+    function jarakManhattan(b1, k1, b2, k2) {
+        return Math.abs(b1 - b2) + Math.abs(k1 - k2);
+    }
+
+    function updateHantu() {
+        // Power mode countdown
+        if (powerMode) {
+            powerTimer--;
+            if (powerTimer <= 0) {
+                powerMode = false;
+            }
+        }
+
+        for (let h = 0; h < hantus.length; h++) {
+            let hantu = hantus[h];
+            hantu.timer++;
+
+            let delay = HANTU_DELAY[h] - (level - 1) * 2;
+            if (delay < 6) delay = 6;
+            if (powerMode) delay += 8; // Lambat saat power mode
+
+            if (hantu.timer < delay) continue;
+            hantu.timer = 0;
+
+            // Kumpulkan pilihan gerak
+            let pilihan = [];
+            let dirs = [
+                { b: -1, k: 0 },
+                { b: 1,  k: 0 },
+                { b: 0,  k: -1 },
+                { b: 0,  k: 1 }
+            ];
+
+            for (let d of dirs) {
+                let nb = hantu.baris + d.b;
+                let nk = hantu.kolom + d.k;
+                if (bisaGerak(nb, nk)) {
+                    pilihan.push({ baris: nb, kolom: nk });
+                }
+            }
+
+            if (pilihan.length === 0) continue;
+
+            let target;
+            if (powerMode) {
+                // Kabur dari Pac-Man (pilih paling jauh)
+                target = pilihan[0];
+                let maxDist = 0;
+                for (let p of pilihan) {
+                    let d = jarakManhattan(p.baris, p.kolom, pacman.baris, pacman.kolom);
+                    if (d > maxDist) { maxDist = d; target = p; }
+                }
+            } else {
+                // Kejar Pac-Man (h=0) atau variasi target
+                let targetBaris = pacman.baris;
+                let targetKolom = pacman.kolom;
+
+                // Hantu ke-2: target 4 langkah di depan Pac-Man
+                if (h === 1) {
+                    if (pacman.arah === "up")    targetBaris -= 4;
+                    if (pacman.arah === "down")  targetBaris += 4;
+                    if (pacman.arah === "left")  targetKolom -= 4;
+                    if (pacman.arah === "right") targetKolom += 4;
+                }
+                // Hantu ke-3: random 30%
+                if (h === 2 && Math.random() < 0.3) {
+                    target = pilihan[Math.floor(Math.random() * pilihan.length)];
+                }
+                // Hantu ke-4: scatter jika jauh, chase jika dekat
+                if (h === 3) {
+                    let dist = jarakManhattan(hantu.baris, hantu.kolom, pacman.baris, pacman.kolom);
+                    if (dist < 5) {
+                        targetBaris = pacman.baris;
+                        targetKolom = pacman.kolom;
+                    } else {
+                        // Scatter ke pojok
+                        targetBaris = 1;
+                        targetKolom = peta[0].length - 2;
+                    }
+                }
+
+                if (!target) {
+                    target = pilihan[0];
+                    let minDist = 9999;
+                    for (let p of pilihan) {
+                        let d = jarakManhattan(p.baris, p.kolom, targetBaris, targetKolom);
+                        if (d < minDist) { minDist = d; target = p; }
+                    }
+                }
+            }
+
+            hantu.baris = target.baris;
+            hantu.kolom = target.kolom;
+        }
+    }
+
+    // ==========================================================
+    //  COLLISION
+    // ==========================================================
+    function cekTabrakan() {
+        for (let h = 0; h < hantus.length; h++) {
+            if (hantus[h].baris === pacman.baris && hantus[h].kolom === pacman.kolom) {
+                if (powerMode) {
+                    // Makan hantu!
+                    skor += 200;
+                    hantus[h].baris = 7;
+                    hantus[h].kolom = 7;
+                    hantus[h].timer = -30; // delay sebelum keluar lagi
+                    suaraMakanHantu();
+                } else {
+                    // Pac-Man kena!
+                    nyawa--;
+                    suaraGameOver();
+                    if (nyawa <= 0) {
+                        gameState = "gameover";
+                        const nama = prompt("💀 GAME OVER!\nSkor: " + skor + "\nMasukkan namamu:");
+                        if (nama) kirimSkor(nama, skor);
+                        ambilHighscore();
+                    } else {
+                        resetPosisi();
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
+    // ==========================================================
+    //  DRAWING FUNCTIONS
+    // ==========================================================
+    function gambarLabirin() {
+        for (let baris = 0; baris < peta.length; baris++) {
+            for (let kolom = 0; kolom < peta[baris].length; kolom++) {
+                let x = kolom * UKURAN_KOTAK;
+                let y = baris * UKURAN_KOTAK + HUD_OFFSET;
+                let tile = peta[baris][kolom];
+
+                if (tile === 1) {
+                    // Tembok
+                    ctx.fillStyle = "#1a1aff";
+                    ctx.fillRect(x, y, UKURAN_KOTAK, UKURAN_KOTAK);
+                    ctx.strokeStyle = "#0a0a88";
+                    ctx.lineWidth = 1;
+                    ctx.strokeRect(x + 1, y + 1, UKURAN_KOTAK - 2, UKURAN_KOTAK - 2);
+
+                    // Inner highlight
+                    ctx.strokeStyle = "#3333ff";
+                    ctx.strokeRect(x + 3, y + 3, UKURAN_KOTAK - 6, UKURAN_KOTAK - 6);
+
+                } else if (tile === 2) {
+                    // Makanan kecil
+                    ctx.fillStyle = "#FFB8AE";
+                    ctx.beginPath();
+                    ctx.arc(x + UKURAN_KOTAK / 2, y + UKURAN_KOTAK / 2, 3, 0, Math.PI * 2);
+                    ctx.fill();
+
+                } else if (tile === 3) {
+                    // Power pellet (blink)
+                    let blink = Math.sin(Date.now() / 200) > 0;
+                    if (blink) {
+                        ctx.fillStyle = "#FFB8AE";
+                        ctx.beginPath();
+                        ctx.arc(x + UKURAN_KOTAK / 2, y + UKURAN_KOTAK / 2, 8, 0, Math.PI * 2);
+                        ctx.fill();
+                    }
+                }
+            }
+        }
+    }
+
+    function gambarPacman() {
+        // Animasi mulut
+        mulutBuka += mulutArahAnim;
+        if (mulutBuka > 0.25 || mulutBuka < 0.01) mulutArahAnim = -mulutArahAnim;
+
+        let x = pacman.kolom * UKURAN_KOTAK + UKURAN_KOTAK / 2;
+        let y = pacman.baris * UKURAN_KOTAK + UKURAN_KOTAK / 2 + HUD_OFFSET;
+        let radius = UKURAN_KOTAK / 2 - 3;
+
+        let startAngle, endAngle;
+        if (pacman.arah === "right") {
+            startAngle = mulutBuka * Math.PI;
+            endAngle = (2 - mulutBuka) * Math.PI;
+        } else if (pacman.arah === "left") {
+            startAngle = (1 + mulutBuka) * Math.PI;
+            endAngle = (1 - mulutBuka) * Math.PI;
+        } else if (pacman.arah === "up") {
+            startAngle = (1.5 + mulutBuka) * Math.PI;
+            endAngle = (1.5 - mulutBuka) * Math.PI;
+        } else {
+            startAngle = (0.5 + mulutBuka) * Math.PI;
+            endAngle = (0.5 - mulutBuka) * Math.PI;
+        }
+
+        ctx.fillStyle = "yellow";
+        ctx.beginPath();
+        ctx.arc(x, y, radius, startAngle, endAngle);
+        ctx.lineTo(x, y);
+        ctx.fill();
+    }
+
+    function gambarHantu(hantu, index) {
+        let x = hantu.kolom * UKURAN_KOTAK + UKURAN_KOTAK / 2;
+        let y = hantu.baris * UKURAN_KOTAK + UKURAN_KOTAK / 2 + HUD_OFFSET;
+        let r = UKURAN_KOTAK / 2 - 3;
+
+        // Warna: biru kalau power mode, normal kalau tidak
+        let warnaHantu = hantu.warna;
+        if (powerMode) {
+            warnaHantu = powerTimer < 90 && Math.sin(Date.now() / 100) > 0 ? "white" : "#2121DE";
+        }
+
+        // Badan
+        ctx.fillStyle = warnaHantu;
+        ctx.beginPath();
+        ctx.arc(x, y - 3, r, Math.PI, 0);
+        ctx.lineTo(x + r, y + r - 3);
+        // Kaki bergelombang
+        let segments = 4;
+        let segWidth = (r * 2) / segments;
+        for (let i = 0; i < segments; i++) {
+            let sx = x + r - i * segWidth;
+            let wave = (i % 2 === 0) ? -5 : 0;
+            ctx.lineTo(sx - segWidth / 2, y + r - 3 + wave);
+            ctx.lineTo(sx - segWidth, y + r - 3);
+        }
+        ctx.fill();
+
+        if (!powerMode) {
+            // Mata normal
+            ctx.fillStyle = "white";
+            ctx.beginPath();
+            ctx.arc(x - 5, y - 5, 5, 0, Math.PI * 2);
+            ctx.arc(x + 5, y - 5, 5, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Pupil (menghadap Pac-Man)
+            let dx = pacman.kolom - hantu.kolom;
+            let dy = pacman.baris - hantu.baris;
+            let dist = Math.sqrt(dx * dx + dy * dy) || 1;
+            let px = (dx / dist) * 2;
+            let py = (dy / dist) * 2;
+
+            ctx.fillStyle = "#1111AA";
+            ctx.beginPath();
+            ctx.arc(x - 5 + px, y - 5 + py, 2.5, 0, Math.PI * 2);
+            ctx.arc(x + 5 + px, y - 5 + py, 2.5, 0, Math.PI * 2);
+            ctx.fill();
+        } else {
+            // Mata power mode (takut!)
+            ctx.fillStyle = powerTimer < 90 && Math.sin(Date.now() / 100) > 0 ? "#2121DE" : "white";
+            ctx.beginPath();
+            ctx.arc(x - 5, y - 5, 2, 0, Math.PI * 2);
+            ctx.arc(x + 5, y - 5, 2, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Mulut zigzag
+            ctx.strokeStyle = ctx.fillStyle;
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(x - 6, y + 3);
+            for (let i = 0; i < 4; i++) {
+                ctx.lineTo(x - 6 + i * 4 + 2, y + (i % 2 === 0 ? 6 : 1));
+            }
+            ctx.stroke();
+        }
+    }
+
+    function gambarHUD() {
+        // Background HUD
+        ctx.fillStyle = "#000";
+        ctx.fillRect(0, 0, canvas.width, HUD_OFFSET);
+
+        // Skor
+        ctx.fillStyle = "white";
+        ctx.font = "bold 18px Arial";
+        ctx.textAlign = "left";
+        ctx.fillText("SKOR: " + skor, 10, 22);
+
+        // Level
+        ctx.textAlign = "center";
+        ctx.fillStyle = "#00FF00";
+        ctx.fillText("LEVEL " + level, canvas.width / 2, 22);
+
+        // Nyawa (pac-man icons)
+        ctx.textAlign = "right";
+        ctx.fillStyle = "white";
+        ctx.font = "14px Arial";
+        ctx.fillText("NYAWA:", canvas.width - 100, 22);
+        for (let i = 0; i < nyawa; i++) {
+            ctx.fillStyle = "yellow";
+            ctx.beginPath();
+            ctx.arc(canvas.width - 80 + i * 25, 17, 9, 0.2 * Math.PI, 1.8 * Math.PI);
+            ctx.lineTo(canvas.width - 80 + i * 25, 17);
+            ctx.fill();
+        }
+
+        // Power mode indicator
+        if (powerMode) {
+            ctx.fillStyle = powerTimer < 90 ? "#FF4444" : "#4444FF";
+            ctx.font = "bold 14px Arial";
+            ctx.textAlign = "center";
+            ctx.fillText("⚡ POWER MODE ⚡", canvas.width / 2, 42);
+        }
+    }
+
+    // ==========================================================
+    //  SCREEN STATES
+    // ==========================================================
+    function gambarLayarStart() {
+        ctx.fillStyle = "black";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        // Title
+        ctx.fillStyle = "yellow";
+        ctx.font = "bold 48px Arial";
+        ctx.textAlign = "center";
+        ctx.fillText("PAC-MAN", canvas.width / 2, canvas.height / 2 - 100);
+
+        // Characters showcase
+        let charY = canvas.height / 2 - 30;
+        // Pac-Man
+        ctx.fillStyle = "yellow";
+        ctx.beginPath();
+        ctx.arc(canvas.width / 2 - 90, charY, 18, 0.2 * Math.PI, 1.8 * Math.PI);
+        ctx.lineTo(canvas.width / 2 - 90, charY);
+        ctx.fill();
+
+        // Ghosts
+        let ghostColors = ["#FF0000", "#00FFFF", "#FFB8FF", "#FFB852"];
+        for (let i = 0; i < 4; i++) {
+            let gx = canvas.width / 2 - 30 + i * 45;
+            ctx.fillStyle = ghostColors[i];
+            ctx.beginPath();
+            ctx.arc(gx, charY - 3, 16, Math.PI, 0);
+            ctx.lineTo(gx + 16, charY + 13);
+            ctx.lineTo(gx + 8, charY + 8);
+            ctx.lineTo(gx, charY + 13);
+            ctx.lineTo(gx - 8, charY + 8);
+            ctx.lineTo(gx - 16, charY + 13);
+            ctx.fill();
+            // Eyes
+            ctx.fillStyle = "white";
+            ctx.beginPath();
+            ctx.arc(gx - 5, charY - 5, 4, 0, Math.PI * 2);
+            ctx.arc(gx + 5, charY - 5, 4, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = "#1111AA";
+            ctx.beginPath();
+            ctx.arc(gx - 4, charY - 4, 2, 0, Math.PI * 2);
+            ctx.arc(gx + 6, charY - 4, 2, 0, Math.PI * 2);
+            ctx.fill();
+        }
+
+        // Instructions
+        ctx.fillStyle = "white";
+        ctx.font = "20px Arial";
+        ctx.fillText("Tekan ENTER untuk mulai!", canvas.width / 2, canvas.height / 2 + 50);
+
+        ctx.fillStyle = "#888";
+        ctx.font = "14px Arial";
+        ctx.fillText("↑ ↓ ← → untuk bergerak", canvas.width / 2, canvas.height / 2 + 85);
+        ctx.fillText("Makan semua titik untuk menang!", canvas.width / 2, canvas.height / 2 + 110);
+        ctx.fillText("Power pellet = bisa makan hantu! 👻", canvas.width / 2, canvas.height / 2 + 135);
+
+        // Blinking enter
+        if (Math.sin(Date.now() / 500) > 0) {
+            ctx.fillStyle = "yellow";
+            ctx.font = "bold 16px Arial";
+            ctx.fillText(">>> ENTER <<<", canvas.width / 2, canvas.height / 2 + 175);
+        }
+    }
+
+    function gambarLayarGameOver() {
+        // Dim overlay
+        ctx.fillStyle = "rgba(0, 0, 0, 0.85)";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        ctx.textAlign = "center";
+
+        ctx.fillStyle = "#FF0000";
+        ctx.font = "bold 42px Arial";
+        ctx.fillText("GAME OVER", canvas.width / 2, canvas.height / 2 - 80);
+
+        ctx.fillStyle = "yellow";
+        ctx.font = "bold 28px Arial";
+        ctx.fillText("Skor: " + skor, canvas.width / 2, canvas.height / 2 - 30);
+
+        // Highscore
+        gambarHighscoreBoard(canvas.height / 2 + 10);
+
+        // Restart
+        if (Math.sin(Date.now() / 500) > 0) {
+            ctx.fillStyle = "white";
+            ctx.font = "16px Arial";
+            ctx.fillText("Tekan ENTER untuk main lagi", canvas.width / 2, canvas.height - 30);
+        }
+    }
+
+    function gambarLayarWin() {
+        ctx.fillStyle = "rgba(0, 0, 0, 0.85)";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        ctx.textAlign = "center";
+
+        ctx.fillStyle = "#00FF00";
+        ctx.font = "bold 42px Arial";
+        ctx.fillText("🎉 MENANG! 🎉", canvas.width / 2, canvas.height / 2 - 80);
+
+        ctx.fillStyle = "yellow";
+        ctx.font = "bold 28px Arial";
+        ctx.fillText("Skor: " + skor, canvas.width / 2, canvas.height / 2 - 30);
+
+        gambarHighscoreBoard(canvas.height / 2 + 10);
+
+        if (Math.sin(Date.now() / 500) > 0) {
+            ctx.fillStyle = "white";
+            ctx.font = "16px Arial";
+            ctx.fillText("Tekan ENTER untuk main lagi", canvas.width / 2, canvas.height - 30);
+        }
+    }
+
+    function gambarHighscoreBoard(startY) {
+        if (highscoreData.length === 0) return;
+
+        ctx.fillStyle = "#FFD700";
+        ctx.font = "bold 18px Arial";
+        ctx.fillText("🏆 HIGH SCORES", canvas.width / 2, startY);
+
+        ctx.font = "15px Arial";
+        for (let i = 0; i < highscoreData.length; i++) {
+            let medal = i === 0 ? "🥇" : i === 1 ? "🥈" : i === 2 ? "🥉" : "  ";
+            ctx.fillStyle = i === 0 ? "#FFD700" : i === 1 ? "#C0C0C0" : i === 2 ? "#CD7F32" : "white";
+            ctx.fillText(
+                medal + " " + highscoreData[i].nama + " — " + highscoreData[i].skor,
+                canvas.width / 2,
+                startY + 30 + i * 25
+            );
+        }
+    }
+
+    // ==========================================================
+    //  GAME LOOP
+    // ==========================================================
+    function gameLoop() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        if (gameState === "start") {
+            gambarLayarStart();
+        } else if (gameState === "playing") {
+            // Update
+            updatePacman();
+            updateHantu();
+            cekTabrakan();
+
+            // Draw
+            ctx.fillStyle = "black";
+            ctx.fillRect(0, HUD_OFFSET, canvas.width, canvas.height - HUD_OFFSET);
+            gambarLabirin();
+            gambarPacman();
+            for (let h = 0; h < hantus.length; h++) {
+                gambarHantu(hantus[h], h);
+            }
+            gambarHUD();
+        } else if (gameState === "gameover") {
+            gambarLayarGameOver();
+        } else if (gameState === "win") {
+            gambarLayarWin();
+        }
+
+        requestAnimationFrame(gameLoop);
+    }
+
+    // ==========================================================
+    //  START!
+    // ==========================================================
+    ambilHighscore();
+    gameLoop();
+    </script>
+</body>
+</html>
